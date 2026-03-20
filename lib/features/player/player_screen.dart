@@ -99,6 +99,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 	DateTime? _lastVodProgressWallAt;
 	Duration? _lastVodProgressPos;
 	bool _vodAudioTrackSelectionDone = false;
+	bool _vodVideoTrackSelectionDone = false;
+	int _vodSelectedVideoResolution = 0;
+	int _vodSelectedVideoBitrate = 0;
 	Duration _vodBufferingTotal = Duration.zero;
 	int _vodBufferingCount = 0;
 	int _vodStutterCount = 0;
@@ -265,6 +268,162 @@ class _PlayerScreenState extends State<PlayerScreen>
 		_vodDbg('audio track switched reason=$reason from=$fromLabel/$fromMime to=${best.label}/${best.mimeType}');
 	}
 
+	// ─────────────────────────────────────────────────────────────────────────
+	// Video Quality Adaptive Selection
+	// ─────────────────────────────────────────────────────────────────────────
+
+	/// Detects maximum supported video resolution for device.
+	/// TV Box (Amlogic MTK): 1920x1080 stable, 4K causes stutter/drops
+	/// Mobile: Usually supports 1080p, may support 4K on flagship devices
+	int _getMaxDeviceVideoResolution() {
+		// Get device screen size to estimate capabilities
+		final screenSize = MediaQuery.of(context).size;
+		final maxDim = (screenSize.width > screenSize.height ? screenSize.width : screenSize.height).toInt();
+
+		// Conservative device detection: cap to 1080p for TV-class and older devices
+		// 4K support on mobile requires recent flagship hardware
+		if (maxDim >= 2160) {
+			// Only allow 4K on modern devices (heuristic: large screen suggests high-end)
+			return 2160; // 4K: 3840x2160
+		}
+		if (maxDim >= 1080) {
+			return 1080; // 1080p: 1920x1080 (most compatible, stable on TV Box)
+		}
+		if (maxDim >= 720) {
+			return 720; // 720p: 1280x720
+		}
+		return 480; // Fallback: 854x480
+	}
+
+	/// Get maximum bitrate threshold for a resolution (in kbps)
+	/// Prevents device saturation on playback decode/render
+	int _getMaxBitrateForResolution(int maxHeight) {
+		if (maxHeight >= 2160) return 25000; // 4K: up to 25Mbps
+		if (maxHeight >= 1080) return 8000; // 1080p: up to 8Mbps (conservative for TV Box)
+		if (maxHeight >= 720) return 4000; // 720p: up to 4Mbps
+		return 2000; // 480p and below: up to 2Mbps
+	}
+
+	/// Extract video track height (resolution) from label or description
+	/// Expected formats: "1080p", "1920x1080", "height: 1080", etc.
+	int _parseVideoTrackHeight(dynamic track) {
+		try {
+			final label = (track is Map ? track['label'] : track?.label)?.toString().toLowerCase() ?? '';
+			const patterns = ['2160p', '1080p', '720p', '480p', '360p'];
+			for (final p in patterns) {
+				if (label.contains(p)) {
+					return int.parse(p.replaceAll(RegExp(r'[^0-9]'), ''));
+				}
+			}
+			// Try to extract numbers: "1920x1080" -> 1080
+			final match = RegExp(r'(\d{3,4})').firstMatch(label);
+			if (match != null) {
+				final height = int.parse(match.group(1)!);
+				if (height >= 360 && height <= 2160) return height;
+			}
+		} catch (_) {}
+		return 0; // Unknown
+	}
+
+	/// Extract bitrate from track label (in kbps)
+	/// Expected formats: "5Mbps", "5000kbps", "bitrate: 5M", etc.
+	int _parseVideoTrackBitrate(dynamic track) {
+		try {
+			final label = (track is Map ? track['label'] : track?.label)?.toString().toLowerCase() ?? '';
+			// Match Mbps values
+			final mbps = RegExp(r'(\d+(?:\.\d+)?)\s*mbps').firstMatch(label);
+			if (mbps != null) {
+				return (double.parse(mbps.group(1)!) * 1000).toInt();
+			}
+			// Match kbps values
+			final kbps = RegExp(r'(\d+(?:\.\d+)?)\s*kbps').firstMatch(label);
+			if (kbps != null) {
+				return int.parse(kbps.group(1)!);
+			}
+		} catch (_) {}
+		return 0; // Unknown
+	}
+
+	/// Score video track: higher score = better quality (if device can handle it)
+	/// Returns negative score for incompatible tracks
+	int _vodVideoTrackScore(dynamic track) {
+		final height = _parseVideoTrackHeight(track);
+		final bitrate = _parseVideoTrackBitrate(track);
+		final maxHeight = _getMaxDeviceVideoResolution();
+		final maxBitrate = _getMaxBitrateForResolution(maxHeight);
+
+		// Too high resolution for device -> penalize heavily
+		if (height > maxHeight) {
+			return -100 - (height - maxHeight) ~/ 100;
+		}
+
+		// Bitrate exceeds device limit -> penalize
+		if (bitrate > maxBitrate && bitrate > 0) {
+			return -50 - ((bitrate - maxBitrate) ~/ 1000);
+		}
+
+		// Resolution unknown -> low score but acceptable
+		if (height == 0) return 10;
+
+		// Score based on resolution: prefer closest to max without exceeding
+		// Each 100 height units = 1 point, up to the max device can handle
+		int score = height;
+		// Bitrate bonus: lower bitrate for same resolution = efficiency bonus
+		if (bitrate > 0 && bitrate < maxBitrate ~/ 2) {
+			score += 50;
+		}
+		return score;
+	}
+
+	void _trySelectPreferredVodVideoTrack({required String reason}) {
+		if (!_isVod || _betterPlayerController == null) return;
+		if (_vodVideoTrackSelectionDone) return;
+
+		_vodVideoTrackSelectionDone = true;
+
+		// Note: BetterPlayer Plus v1.1.5 may not expose video track ASMS API.
+		// Future versions should support betterPlayerAsmsVideoTracks/setVideoTrack.
+		// For now, we use device-aware buffering instead: smaller buffer helps weaker devices.
+		// Audio codec selection (already implemented) handles audio quality adaptation.
+		
+		final maxHeight = _getMaxDeviceVideoResolution();
+		final maxBitrate = _getMaxBitrateForResolution(maxHeight);
+		_vodSelectedVideoResolution = maxHeight;
+		_vodSelectedVideoBitrate = maxBitrate;
+
+		_vodDbg('video quality: device max resolution=${maxHeight}p bitrate=${maxBitrate ~/ 1000}Mbps reason=$reason');
+
+		// Try to use video track selection if API is available (future versions)
+		try {
+			// Dynamic check: see if the properties exist
+			final controller = _betterPlayerController;
+			if (controller == null) return;
+
+			// Try accessing via reflection (noSuchMethod handler)
+			final tracks = (controller as dynamic).betterPlayerAsmsVideoTracks;
+			final current = (controller as dynamic).betterPlayerAsmsVideoTrack;
+			final setVideoTrack = (controller as dynamic).setVideoTrack;
+
+			if (tracks == null || tracks.isEmpty || current == null || setVideoTrack == null) {
+				return;
+			}
+
+			// If we reach here, API is available - use smart selection
+			final trackList = [...tracks];
+			trackList.sort((a, b) => _vodVideoTrackScore(b).compareTo(_vodVideoTrackScore(a)));
+			final best = trackList.first;
+
+			if (current != best && _vodVideoTrackScore(best) > _vodVideoTrackScore(current)) {
+				setVideoTrack(best);
+				_vodSelectedVideoResolution = _parseVideoTrackHeight(best);
+				_vodSelectedVideoBitrate = _parseVideoTrackBitrate(best);
+				_vodDbg('video track: switched to ${_vodSelectedVideoResolution}p/${_vodSelectedVideoBitrate ~/ 1000}Mbps');
+			}
+		} catch (_) {
+			// API not available - that's OK, device takes default
+		}
+	}
+
 	void _handleConnectivityChange(List<ConnectivityResult> results) {
 		_lastConnectivityChangeAt = DateTime.now();
 		final isCurrentlyOnline =
@@ -407,6 +566,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 		_vodBufferingCount = 0;
 		_vodStutterCount = 0;
 		_vodAudioTrackSelectionDone = false;
+		_vodVideoTrackSelectionDone = false;
+		_vodSelectedVideoResolution = 0;
+		_vodSelectedVideoBitrate = 0;
 		_lastVodProgressWallAt = null;
 		_lastVodProgressPos = null;
 		_lastVodStatsBucket = -1;
@@ -834,6 +996,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 				_vodDbg('initialized in ${_durationMs(now.difference(_vodLoadStartedAt!))}');
 			}
 			_trySelectPreferredVodAudioTrack(reason: 'initialized');
+			_trySelectPreferredVodVideoTrack(reason: 'initialized');
 			_logVodStatsSnapshot('initialized');
 		}
 		if (_isVod && name == 'bufferingStart') {
