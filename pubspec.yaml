@@ -16,7 +16,9 @@ dependencies:
   xml: ^6.5.0
   archive: ^3.4.10
   better_player_plus: ^1.1.5
+  video_player: ^2.11.0
   wakelock_plus: ^1.2.8
+  connectivity_plus: ^6.1.0
 
 dev_dependencies:
   flutter_test:
@@ -27,3 +29,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/intro/
+    - assets/intro/videos/

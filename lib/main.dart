@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'core/theme/app_theme.dart';
-import 'features/accounts/accounts_screen.dart';
+import 'features/splash/intro_splash_screen.dart';
 import 'models/epg_program_model.dart';
 import 'models/xtream_account_model.dart';
 
@@ -39,7 +39,7 @@ class GootvApp extends StatelessWidget {
       // Tema oscuro personalizado definido en core/theme.
       theme: AppTheme.darkTheme,
       // Pantalla inicial al abrir la aplicación.
-      home: const AccountsScreen(),
+      home: const IntroSplashScreen(),
     );
   }
 }

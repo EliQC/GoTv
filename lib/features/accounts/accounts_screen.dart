@@ -3,7 +3,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../models/xtream_account_model.dart';
 import 'add_account_screen.dart';
-import '../home/home_screen.dart';
+import '../home/home_screen_with_movies.dart';
 
 class AccountsScreen extends StatefulWidget {
 	const AccountsScreen({super.key});
@@ -105,7 +105,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
 											Navigator.push(
 												context,
 												MaterialPageRoute(
-													builder: (_) => HomeScreen(account: account),
+													builder: (_) => HomeScreenWithMovies(account: account),
 												),
 											);
 										},
